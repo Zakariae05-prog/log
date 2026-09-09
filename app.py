@@ -1,217 +1,210 @@
-import streamlit as st
+from datetime import datetime
+import os
 import pandas as pd
-import numpy as np
-import random
-import math
+import plotly.express as px
+import streamlit as st
 
-# =========================
-# CONFIG
-# =========================
-st.set_page_config(page_title="Warehouse 4.0 AI", layout="wide")
+# Configuration de la page
+st.set_page_config(
+    page_title="Suivi des Améliorations - Ligne Câblage",
+    page_icon="📊",
+    layout="wide",
+)
 
-st.title("🏭 Warehouse 4.0 AI - Smart Logistics System")
-st.markdown("AI Optimized Picking + Dynamic Layout + Heavy/Normal Zones")
+# Fichier de stockage local des données
+DATA_FILE = "suivi_ameliorations_data.csv"
 
-# =========================
-# DATA INIT
-# =========================
-if "df" not in st.session_state:
-    st.session_state.df = pd.DataFrame({
-        "Product": ["A", "B", "C", "D", "E", "F"],
-        "X": [0, 1, 2, 3, 4, 5],
-        "Y": [0, 1, 2, 3, 4, 5],
-        "Stock": [20, 15, 30, 12, 18, 25],
-        "Defect": [0.1, 0.05, 0.2, 0.08, 0.12, 0.07],
-        "Type": ["NORMAL", "HEAVY", "NORMAL", "HEAVY", "NORMAL", "NORMAL"]
-    })
 
-if "history" not in st.session_state:
-    st.session_state.history = []
+# Fonction pour charger les données
+@st.cache_data
+def load_data():
+  if os.path.exists(DATA_FILE):
+    return pd.read_csv(DATA_FILE)
+  else:
+    # Données initiales par défaut (exemple)
+    df_init = pd.DataFrame(
+        columns=[
+            "Date",
+            "Cycle_Time_sec",
+            "Takt_Time_sec",
+            "Scrap_Rate_pct",
+            "Komax_Changeover_min",
+            "Milk_Run_Active",
+        ]
+    )
+    return df_init
 
-# =========================
-# DISTANCE
-# =========================
-def distance(a, b):
-    return math.sqrt((a[0]-b[0])**2 + (a[1]-b[1])**2)
 
-# =========================
-# PICKING OPTIMIZATION (GREEDY NN)
-# =========================
-def optimize_picking(order, df):
-    path = []
-    current = (0, 0)
-    remaining = order.copy()
+df = load_data()
 
-    while remaining:
-        best = None
-        best_d = float("inf")
+# Titre principal
+st.title("🚀 Tableau de Bord - Suivi Post-Implémentation")
+st.markdown(
+    "Contrôle journalier des gains : **Temps de cycle**, **Taux de rebut**,"
+    " **SMED Komax 550T** et **Milk-Run**."
+)
+st.markdown("---")
 
-        for p in remaining:
-            row = df[df["Product"] == p].iloc[0]
-            d = distance(current, (row["X"], row["Y"]))
+# --- SIDEBAR : SAISIE DES DONNÉES JOURNALIERES ---
+st.sidebar.header("📝 Saisie Journalière")
 
-            if d < best_d:
-                best_d = d
-                best = p
+with st.sidebar.form("saisie_form"):
+  date_saisie = st.date_input("Date du jour", datetime.today())
+  cycle_time = st.number_input(
+      "Temps de cycle (poste assemblage/insertion) [s]",
+      min_value=0.0,
+      value=42.0,
+      step=0.5,
+  )
+  takt_time = st.number_input(
+      "Takt Time cible [s]", min_value=0.0, value=48.0, step=0.5
+  )
+  scrap_rate = st.number_input(
+      "Taux de rebut [%]", min_value=0.0, max_value=100.0, value=1.2, step=0.1
+  )
+  komax_changeover = st.number_input(
+      "Temps changement de série Komax 550T [min]",
+      min_value=0.0,
+      value=3.31,
+      step=0.05,
+  )
+  milk_run = st.selectbox(
+      "Implémentation Milk-Run / Déplacements 0%",
+      ["Validé (100% sans dépla. inutiles)", "À surveiller"],
+  )
 
-        path.append(best)
-        row = df[df["Product"] == best].iloc[0]
-        current = (row["X"], row["Y"])
-        remaining.remove(best)
+  submit_button = st.form_submit_button(label="Enregistrer les données")
 
-    return path
+if submit_button:
+  new_data = pd.DataFrame({
+      "Date": [str(date_saisie)],
+      "Cycle_Time_sec": [cycle_time],
+      "Takt_Time_sec": [takt_time],
+      "Scrap_Rate_pct": [scrap_rate],
+      "Komax_Changeover_min": [komax_changeover],
+      "Milk_Run_Active": [milk_run],
+  })
 
-# =========================
-# DISTANCE TOTAL
-# =========================
-def total_distance(path, df):
-    total = 0
-    current = (0, 0)
+  # Éviter les doublons pour la même date en écrasant ou concaténant
+  if not df.empty and str(date_saisie) in df["Date"].values:
+    df = df[df["Date"] != str(date_saisie)]
 
-    for p in path:
-        row = df[df["Product"] == p].iloc[0]
-        pos = (row["X"], row["Y"])
-        total += distance(current, pos)
-        current = pos
+  df = pd.concat([df, new_data], ignore_index=True)
+  df.to_csv(DATA_FILE, index=False)
+  st.sidebar.success("Données enregistrées avec succès !")
+  st.rerun()
 
-    return round(total, 2)
+# --- SECTION PRINCIPALE : INDICATEURS CLÉS (KPIs) ---
+if not df.empty:
+  df["Date"] = pd.to_datetime(df["Date"])
+  df = df.sort_values("Date")
+  dernier_jour = df.iloc[-1]
 
-# =========================
-# LAYOUT OPTIMIZATION (HEAVY / NORMAL)
-# =========================
-def optimize_layout(df):
+  col1, col2, col3, col4 = st.columns(4)
 
-    heavy_positions = [(0,0), (0,1), (1,0)]
-    normal_positions = [(3,3), (3,4), (4,3), (4,4), (5,5)]
+  with col1:
+    delta_ct = dernier_jour["Cycle_Time_sec"] - dernier_jour["Takt_Time_sec"]
+    st.metric(
+        label="⏱️ Temps de Cycle vs Takt",
+        value=f"{dernier_jour['Cycle_Time_sec']} s",
+        delta=f"{delta_ct:.1f} s (Takt: {dernier_jour['Takt_Time_sec']}s)",
+        delta_color="inverse",
+    )
 
-    h_idx = 0
-    n_idx = 0
+  with col2:
+    st.metric(
+        label="📉 Taux de Rebut",
+        value=f"{dernier_jour['Scrap_Rate_pct']} %",
+        delta="Objectif réduit",
+        delta_color="normal",
+    )
 
-    for i in range(len(df)):
-        if df.loc[i, "Type"] == "HEAVY" and h_idx < len(heavy_positions):
-            df.loc[i, "X"], df.loc[i, "Y"] = heavy_positions[h_idx]
-            h_idx += 1
+  with col3:
+    st.metric(
+        label="⚡ SMED Komax 550T",
+        value=f"{dernier_jour['Komax_Changeover_min']} min",
+        delta="Base initiale: 6.33 min",
+        delta_color="inverse",
+    )
 
-        elif df.loc[i, "Type"] == "NORMAL" and n_idx < len(normal_positions):
-            df.loc[i, "X"], df.loc[i, "Y"] = normal_positions[n_idx]
-            n_idx += 1
+  with col4:
+    st.metric(
+        label="🔄 Milk-Run / Déplacements",
+        value=dernier_jour["Milk_Run_Active"],
+        delta="100% Éliminé",
+    )
 
-    return df
+  st.markdown("---")
 
-# =========================
-# KPI CALCULATION
-# =========================
-def calculate_kpi(normal_d, optimized_d):
-    saved = normal_d - optimized_d
-    time_saved = saved * 2
-    cost_saved = saved * 0.5
-    co2_saved = saved * 0.2
+  # --- GRAPHIQUES DE SUIVI ---
+  st.subheader("📈 Évolution des Performances dans le Temps")
 
-    return time_saved, cost_saved, co2_saved
+  tab1, tab2, tab3 = st.tabs(
+      ["Temps de Cycle & Takt Time", "Taux de Rebut", "Changement de Série SMED"]
+  )
 
-# =========================
-# UI SECTION
-# =========================
-df = st.session_state.df
+  with tab1:
+    fig_ct = px.line(
+        df,
+        x="Date",
+        y=["Cycle_Time_sec", "Takt_Time_sec"],
+        markers=True,
+        title="Suivi du Temps de Cycle par rapport au Takt Time",
+        labels={"value": "Secondes", "variable": "Indicateur"},
+    )
+    st.plotly_chart(fig_ct, use_container_width=True)
 
-st.subheader("📦 Warehouse Data")
-st.dataframe(df)
+  with tab2:
+    fig_scrap = px.bar(
+        df,
+        x="Date",
+        y="Scrap_Rate_pct",
+        title="Suivi Journalier du Taux de Rebut (%)",
+        text="Scrap_Rate_pct",
+    )
+    fig_scrap.update_traces(texttemplate="%{text}%", textposition="outside")
+    st.plotly_chart(fig_scrap, use_container_width=True)
 
-# =========================
-# ORDER SECTION
-# =========================
-st.subheader("🛒 Create Order")
+  with tab3:
+    fig_smed = px.line(
+        df,
+        x="Date",
+        y="Komax_Changeover_min",
+        markers=True,
+        title="Évolution du Temps de Changement de Série (Komax 550T)",
+        labels={"Komax_Changeover_min": "Minutes"},
+    )
+    # Ligne horizontale montrant l'ancienne référence
+    fig_smed.add_hline(
+        y=6.33,
+        line_dash="dash",
+        line_color="red",
+        annotation_text="Ancienne référence (6.33 min)",
+        annotation_position="bottom right",
+    )
+    fig_smed.add_hline(
+        y=3.31,
+        line_dash="dot",
+        line_color="green",
+        annotation_text="Nouvelle cible atteinte (3.31 min)",
+        annotation_position="top right",
+    )
+    st.plotly_chart(fig_smed, use_container_width=True)
 
-order = st.multiselect("Select products", df["Product"].tolist())
+  # --- TABLEAU ET EXPORT DES DONNÉES ---
+  st.markdown("---")
+  st.subheader("📋 Historique complet des données")
+  st.dataframe(df, use_container_width=True)
 
-if st.button("🚀 Optimize Picking"):
-
-    if order:
-
-        ai_path = optimize_picking(order, df)
-        normal_path = order
-
-        ai_dist = total_distance(ai_path, df)
-        normal_dist = total_distance(normal_path, df)
-
-        time_saved, cost_saved, co2_saved = calculate_kpi(normal_dist, ai_dist)
-
-        st.success("✔ AI Optimization Completed")
-
-        st.write("### 🤖 AI Path")
-        st.write(" → ".join(ai_path))
-
-        st.write(f"📏 Normal Distance: {normal_dist}")
-        st.write(f"📏 AI Distance: {ai_dist}")
-
-        st.metric("⏱ Time Saved (sec)", round(time_saved,2))
-        st.metric("💰 Cost Saved", round(cost_saved,2))
-        st.metric("🌱 CO2 Reduced", round(co2_saved,2))
-
-        st.session_state.history += order
-
-    else:
-        st.warning("Select at least one product")
-
-# =========================
-# LAYOUT OPTIMIZATION
-# =========================
-if st.button("🔄 Optimize Warehouse Layout"):
-
-    st.session_state.df = optimize_layout(df)
-    st.success("🏭 Layout Optimized (Heavy + Normal Zones)")
-    st.dataframe(st.session_state.df)
-
-# =========================
-# DEMAND ANALYSIS
-# =========================
-st.subheader("📊 Demand Analysis")
-
-if st.session_state.history:
-
-    demand = pd.Series(st.session_state.history).value_counts()
-    st.bar_chart(demand)
-
+  csv = df.to_csv(index=False).encode("utf-8")
+  st.download_button(
+      label="📥 Télécharger l'historique CSV",
+      data=csv,
+      file_name="suivi_ameliorations_ligne.csv",
+      mime="text/csv",
+  )
 else:
-    st.info("No history yet")
-
-# =========================
-# SCAN SIMULATION
-# =========================
-st.subheader("📡 Product Scan (IoT Simulation)")
-
-scan = st.selectbox("Scan product", df["Product"])
-
-if st.button("Scan"):
-
-    row = df[df["Product"] == scan].iloc[0]
-    defect = random.random() < row["Defect"]
-
-    st.session_state.history.append(scan)
-
-    if defect:
-        st.error(f"❌ {scan} DEFECT DETECTED")
-    else:
-        st.success(f"✅ {scan} OK")
-
-    df.loc[df["Product"] == scan, "Stock"] -= 1
-
-# =========================
-# ALERT SYSTEM
-# =========================
-st.subheader("🚨 Alerts")
-
-low_stock = df[df["Stock"] < 10]
-
-if not low_stock.empty:
-    for _, r in low_stock.iterrows():
-        st.warning(f"⚠ Low Stock: {r['Product']} ({r['Stock']})")
-else:
-    st.info("No alerts")
-
-# =========================
-# FINAL VIEW
-# =========================
-st.subheader("🗺 Warehouse Layout")
-
-st.scatter_chart(df.set_index("Product")[["X", "Y"]])
+  st.info(
+      "Veuillez entrer les premières données via le panneau latéral pour"
+      " afficher le tableau de bord."
+  )
